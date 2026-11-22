@@ -365,6 +365,13 @@ public:
     std::int32_t NumAvailableLcmBlocks() const;
     std::int32_t NumEmptyLcmBlocks() const { return pool_.NumEmptyLcmBlocks(); }
     std::int32_t TotalLcmBlocks() const { return pool_.NumLcmBlocks(); }
+    std::int32_t HostTotalLcmBlocks() const { return host_pool_ == nullptr ? 0 : host_pool_->NumLcmBlocks(); }
+    std::int32_t SnapshotTotalLcmBlocks() const {
+        return snapshot_pool_ == nullptr ? 0 : snapshot_pool_->NumLcmBlocks();
+    }
+    std::int32_t NumDeviceCachedBlocks() const;
+    std::int64_t DeviceEvictions() const noexcept { return device_evictions_; }
+    std::int64_t HostEvictions() const noexcept { return host_evictions_; }
     std::int32_t NumFreeHostLcmBlocks() const { return host_pool_ == nullptr ? 0 : host_pool_->NumEmptyLcmBlocks(); }
     // Distinct LCM blocks referenced by the given per-request table sets.
     std::int32_t NumActiveLcmBlocks(std::span<const std::span<const BlockTable>> request_tables) const;
@@ -627,6 +634,8 @@ private:
     std::int32_t prefix_granularity_{0};
     std::int32_t replay_window_tokens_{0};
     std::uint64_t next_access_epoch_{0};
+    std::int64_t device_evictions_{0};
+    std::int64_t host_evictions_{0};
     TailTable tails_;
     std::vector<StoreCandidate> pending_stores_;
     std::unordered_set<CacheKey, CacheKeyHash> storage_keys_;

@@ -416,6 +416,21 @@ Scheduler::FirstChunkOutcome Scheduler::schedulePrefillFirstChunk(ExecutionPlan&
     _assert(std::max(admission->device_prefix_tokens, admission->host_prefix_tokens) == hit_tokens,
             "an admission claims exactly the prefix it probed");
     _assert(admission->junction_tokens == junction_tokens, "the junction changed between probe and admission");
+    ++prefix_admissions_;
+    if (admission->host_prefix_tokens > admission->device_prefix_tokens) {
+        ++host_prefix_hits_;
+        device_hit_tokens_ += admission->device_prefix_tokens;
+        host_hit_tokens_ += (admission->host_prefix_tokens - admission->device_prefix_tokens);
+    } else if (admission->device_prefix_tokens > 0) {
+        ++device_prefix_hits_;
+        device_hit_tokens_ += admission->device_prefix_tokens;
+    } else {
+        ++prefix_misses_;
+    }
+    prefill_computed_tokens_ += (request->PrefillSize() - hit_tokens);
+    if (junction_tokens > hit_tokens) {
+        state_junction_recompute_tokens_ += (junction_tokens - hit_tokens);
+    }
     recordAdmittedPages(plan, *admission);
 
     if (!match.extension_hashes.empty()) {
@@ -769,6 +784,7 @@ std::optional<Scheduler::ImageShortfall> Scheduler::retractVictim(
     if (!stores) {
         return ImageShortfall::kSnapshotPool;  // the publication stands; the victim keeps running
     }
+    ++retraction_count_;
     victim.NoteRetracted();
     if (stores->host_store) {
         write_back_operations.push_back(std::move(*stores->host_store));
@@ -805,6 +821,7 @@ void Scheduler::onImageDoesNotFit(Request& victim, ImageShortfall shortfall, Pla
         "[Scheduler] capacity abort: request {} ({} tokens) cannot be imaged -- {}; aborting it to free its "
         "pages for the blocked admission",
         victim.Id(), victim.TokenSize(), detail);
+    ++abort_count_;
     build.plan.aborts.push_back(SchedulerAbort{
         .request_id = victim.Id(),
         .reason = AbortReason::kImageDoesNotFit,
@@ -1129,6 +1146,7 @@ bool Scheduler::scheduleRestore(AdmissionFeedback& feedback, PlanBuild& build, R
         feedback.admission_failed = true;
         return false;
     }
+    ++restore_count_;
     recordAdmittedPages(build.plan, *result);
     // The restore op owns the request-pool row it imports the blob into until
     // its ACK hands it to the resumed state (an abort meanwhile must not

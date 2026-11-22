@@ -328,6 +328,13 @@ class Engine(EngineBase):
     def stop_profile(self):
         self.llm.run(self.tokenizer_manager.stop_profile())
 
+    def get_cache_stats(self) -> dict[str, object]:
+        """Return live scheduler, HBM, and Host-cache transfer statistics."""
+        states = self.llm.run(self.tokenizer_manager.get_internal_state())
+        if not states:
+            return {}
+        return states[0] if len(states) == 1 else {"dp_replicas": states}
+
     def get_server_info(self):
         internal_states = self.llm.run(self.tokenizer_manager.get_internal_state())
         server_args = dataclasses.asdict(self.tokenizer_manager.server_args)

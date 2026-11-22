@@ -222,6 +222,7 @@ class RequestHandler:
         pause_controller=None,
         memory_controller=None,
         device=None,
+        cache_stats_fn=None,
     ) -> None:
 
         self.forward_ct = 0
@@ -327,6 +328,7 @@ class RequestHandler:
         self.vocab_size = vocab_size
         self.clear_cache_fn = clear_cache_fn
         self.can_clear_cache_fn = can_clear_cache_fn
+        self.cache_stats_fn = cache_stats_fn
 
         self.tokenizer = get_tokenizer(
             server_args.tokenizer,
@@ -423,7 +425,11 @@ class RequestHandler:
             elif isinstance(recv_req, IsSleepingReqInput):
                 self.memory_controller.handle_is_sleeping(recv_req)
             elif isinstance(recv_req, GetInternalStateReq):
-                self.send_func.send_pyobj(GetInternalStateReqOutput(internal_state={}))
+                self.send_func.send_pyobj(
+                    GetInternalStateReqOutput(
+                        internal_state=self._collect_internal_state()
+                    )
+                )
             elif isinstance(recv_req, SetInternalStateReq):
                 self.send_func.send_pyobj(
                     SetInternalStateReqOutput(updated=False, server_args={})
@@ -721,6 +727,35 @@ class RequestHandler:
         if not self._converge_replica_decision(self._delete_l3_namespace()):
             return False
         return self.clear_cache_fn is not None and self.clear_cache_fn()
+
+    def _collect_internal_state(self) -> dict[str, object]:
+        if self.cache_stats_fn is None and self._device is None:
+            return {}
+        sched_stats = self.cache_stats_fn() if self.cache_stats_fn is not None else {}
+        dev_stats = self._device.cache_stats() if self._device is not None else {}
+        local = {
+            "tp_rank": int(self.server_args.mapping.attn.tp_rank),
+            "dp_rank": int(self.server_args.mapping.attn.dp_rank),
+            "scheduler": sched_stats,
+            **dev_stats,
+        }
+        if (
+            self._replica_tp_size > 1
+            and self._replica_tp_cpu_group is not None
+            and torch.distributed.is_initialized()
+        ):
+            gathered: list[dict[str, object] | None] = [None] * self._replica_tp_size
+            torch.distributed.all_gather_object(
+                gathered, local, group=self._replica_tp_cpu_group
+            )
+            return {
+                "cache_stats": local,
+                "tp_ranks": gathered,
+            }
+        return {
+            "cache_stats": local,
+            "tp_ranks": [local],
+        }
 
     def _delete_l3_namespace(self) -> bool:
         device = self._device

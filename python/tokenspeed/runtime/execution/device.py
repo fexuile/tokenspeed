@@ -692,6 +692,44 @@ class DeviceHandle:
             raise RuntimeError("L3 prefetch completed without a Host cache executor")
         l2.complete_l3_prefetch(op_id, landed_pages)
 
+    def cache_stats(self) -> dict[str, object]:
+        """Read-only snapshot of Host cache transfer stats and Device HBM gauges."""
+        from tokenspeed.runtime.utils import get_device_module
+
+        dev_mod = get_device_module()
+        hbm: dict[str, int] = {}
+        try:
+            dev_idx = self._executor.device
+            hbm = {
+                "allocated_bytes": int(dev_mod.memory_allocated(dev_idx)),
+                "reserved_bytes": int(dev_mod.memory_reserved(dev_idx)),
+                "max_allocated_bytes": int(dev_mod.max_memory_allocated(dev_idx)),
+                "max_reserved_bytes": int(dev_mod.max_memory_reserved(dev_idx)),
+            }
+        except Exception:  # noqa: BLE001
+            hbm = {}
+        l2 = self._l2
+        host = (
+            l2.stats()
+            if l2 is not None
+            else {
+                "l2_enabled": False,
+                "snapshot_enabled": False,
+                "host_lcm_block_bytes": 0,
+                "host_l2_lcm_blocks": 0,
+                "host_l2_bytes": 0,
+                "host_l2_pinned_bytes": 0,
+                "snapshot_lcm_blocks": 0,
+                "snapshot_bytes": 0,
+                "snapshot_pinned_bytes": 0,
+                "slot_state_blob_bytes": 0,
+                "max_retracted_requests": 0,
+                "in_flight_transfers": 0,
+                "transfers": {},
+            }
+        )
+        return {"hbm": hbm, "host_executor": host}
+
     def delete_l3_namespace(self) -> bool:
         """Delete L3 objects under the current prefix. Device/Host stay intact.
 

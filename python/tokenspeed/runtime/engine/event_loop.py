@@ -577,6 +577,7 @@ class EventLoop:
             pause_controller=self._pause,
             memory_controller=self._memory,
             device=self._device,
+            cache_stats_fn=self.scheduler.cache_stats,
         )
 
         # The rebalance's loop-side glue: the controller's ops ride the request

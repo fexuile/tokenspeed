@@ -498,7 +498,7 @@ class ServerArgs:
     # KVStore
     enable_kvstore: bool = False
     kvstore_ratio: float = 2.0
-    kvstore_size: int = 0
+    kvstore_size: float = 0.0
     kvstore_io_backend: str = "kernel"
     # Optional L3 storage beneath the compact Host cache.
     kvstore_storage_backend: str | None = None
@@ -2604,7 +2604,7 @@ class ServerArgs:
         )
         parser.add_argument(
             "--kvstore-size",
-            type=int,
+            type=float,
             default=ServerArgs.kvstore_size,
             help="The size of the KVStore host memory pool in gigabytes, which will override kvstore_ratio if set. "
             "Refused at startup if it does not fit in this rank's share of the Host memory its node has available.",

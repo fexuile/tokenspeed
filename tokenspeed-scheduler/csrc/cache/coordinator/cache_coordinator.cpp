@@ -1342,6 +1342,7 @@ bool CacheCoordinator::evictCachedBlockAlone(std::uint32_t group_id, CacheBlockL
     if (!removed) {
         return false;
     }
+    ++device_evictions_;
     if (cache_mutation_sink_) {
         cache_mutation_sink_(*removed, CacheMutation::kRemoved);
     }
@@ -1354,6 +1355,7 @@ bool CacheCoordinator::evictCachedBlock(std::uint32_t group_id, CacheBlockLocati
     if (!removed) {
         return false;
     }
+    ++device_evictions_;
     if (cache_mutation_sink_) {
         cache_mutation_sink_(*removed, CacheMutation::kRemoved);
     }
@@ -1381,6 +1383,7 @@ bool CacheCoordinator::evictHostCachedBlock(std::uint32_t group_id, CacheBlockLo
     if (!removed) {
         return false;
     }
+    ++host_evictions_;
     pruneTailIfUnreferenced(removed->content_hash);
     return true;
 }
@@ -1746,6 +1749,14 @@ bool CacheCoordinator::IsHostCachedBlock(CacheBlockLocation location) const {
     }
     return std::ranges::any_of(groups_,
                                [&](const CacheGroup& group) { return group.Index().Contains(*host_pool_, location); });
+}
+
+std::int32_t CacheCoordinator::NumDeviceCachedBlocks() const {
+    std::int32_t count = 0;
+    for (const CacheGroup& group : groups_) {
+        count += group.Index().NumEntries(pool_);
+    }
+    return count;
 }
 
 std::int32_t CacheCoordinator::NumHostCachedBlocks() const {

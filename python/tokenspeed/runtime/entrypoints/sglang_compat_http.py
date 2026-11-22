@@ -416,6 +416,13 @@ async def flush_cache(request: Request) -> JSONResponse:
     return await _guarded(_do)
 
 
+@router.get("/cache_stats")
+async def cache_stats(request: Request) -> JSONResponse:
+    states = await _llm(request).get_internal_state()
+    payload = states[0] if len(states) == 1 else {"dp_replicas": states}
+    return JSONResponse(payload)
+
+
 @router.post("/release_memory_occupation")
 async def release_memory_occupation(request: Request) -> JSONResponse:
     async def _do() -> dict[str, Any]:

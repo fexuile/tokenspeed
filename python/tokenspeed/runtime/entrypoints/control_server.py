@@ -509,6 +509,11 @@ async def flush_cache_get(request: Request):
     return await _proxy_to_rl_control(request)
 
 
+@app.get("/cache_stats")
+async def cache_stats_get(request: Request):
+    return await _proxy_to_rl_control(request)
+
+
 @app.get("/health_generate")
 async def health_generate(request: Request):
     return await _proxy_to_rl_control(request)

@@ -88,8 +88,10 @@ public:
     // Per-step gauges: empty parents are O(1), active parents walk the live
     // requests' block tables. Parents resident only as cache are
     // TotalLcmBlocks - EmptyLcmBlocks - ActiveLcmBlocks.
+    std::int32_t TotalLcmBlocks() const { return coordinator_.TotalLcmBlocks(); }
     std::int32_t EmptyLcmBlocks() const { return coordinator_.NumEmptyLcmBlocks(); }
     std::int32_t ActiveLcmBlocks() const;
+    std::int32_t DeviceCachedBlocks() const { return coordinator_.NumDeviceCachedBlocks(); }
     // RemotePrefilling only: a subset of PrefillSize(), never an extra total.
     std::size_t RemotePrefillSize() const;
     // Requests whose pages PD still pins. This resource count overlaps FSM states.
@@ -105,9 +107,25 @@ public:
 
     // Test/diagnostic view of pdTransferInFlight by request id.
     bool PdTransferPinned(const std::string& request_id) const;
+    std::int32_t HostTotalLcmBlocks() const { return coordinator_.HostTotalLcmBlocks(); }
     std::int32_t HostPoolCachedBlocks() const { return coordinator_.NumHostCachedBlocks(); }
     std::int32_t HostPoolFreeBlocks() const { return coordinator_.NumFreeHostLcmBlocks(); }
     std::int32_t HostPoolPinnedBlocks() const { return coordinator_.NumPinnedHostCachedBlocks(); }
+    std::int32_t SnapshotTotalLcmBlocks() const { return coordinator_.SnapshotTotalLcmBlocks(); }
+    std::int64_t DeviceEvictions() const noexcept { return coordinator_.DeviceEvictions(); }
+    std::int64_t HostEvictions() const noexcept { return coordinator_.HostEvictions(); }
+    std::int64_t PrefixAdmissions() const noexcept { return prefix_admissions_; }
+    std::int64_t DevicePrefixHits() const noexcept { return device_prefix_hits_; }
+    std::int64_t HostPrefixHits() const noexcept { return host_prefix_hits_; }
+    std::int64_t PrefixMisses() const noexcept { return prefix_misses_; }
+    std::int64_t DeviceHitTokens() const noexcept { return device_hit_tokens_; }
+    std::int64_t HostHitTokens() const noexcept { return host_hit_tokens_; }
+    std::int64_t PrefillComputedTokens() const noexcept { return prefill_computed_tokens_; }
+    std::int64_t StateJunctionRecomputeTokens() const noexcept { return state_junction_recompute_tokens_; }
+    std::int64_t RetractionCount() const noexcept { return retraction_count_; }
+    std::int64_t RestoreCount() const noexcept { return restore_count_; }
+    std::int64_t AbortCount() const noexcept { return abort_count_; }
+    bool HasTransfersInFlight() const { return tier_transfers_.HasAnyInFlight(); }
     // Published tail boundaries the probe can enumerate, and how many the
     // per-prior cap has dropped since start.
     std::size_t TailEntries() const { return coordinator_.NumTailEntries(); }
@@ -467,6 +485,17 @@ private:
     // Consecutive stalled rounds (trackStalledRounds); 0 after any round
     // that schedules work or leaves work in flight.
     std::int64_t stalled_rounds_{0};
+    std::int64_t prefix_admissions_{0};
+    std::int64_t device_prefix_hits_{0};
+    std::int64_t host_prefix_hits_{0};
+    std::int64_t prefix_misses_{0};
+    std::int64_t device_hit_tokens_{0};
+    std::int64_t host_hit_tokens_{0};
+    std::int64_t prefill_computed_tokens_{0};
+    std::int64_t state_junction_recompute_tokens_{0};
+    std::int64_t retraction_count_{0};
+    std::int64_t restore_count_{0};
+    std::int64_t abort_count_{0};
 
     // Submission order -- the FIFO every scheduling phase walks, identical
     // on every rank because the mirrored schedulers receive identical

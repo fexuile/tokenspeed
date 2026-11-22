@@ -174,6 +174,38 @@ class L3BackupBacklog(NamedTuple):
     oldest_pending_seconds: float
 
 
+class _TransferBucket:
+    """Cumulative counts, bytes, and stream/wall timing for one transfer kind."""
+
+    def __init__(self) -> None:
+        self.ops: int = 0
+        self.blocks: int = 0
+        self.bytes: int = 0
+        self.wall_seconds: float = 0.0
+        self.device_seconds: float = 0.0
+
+    def to_dict(self) -> dict[str, int | float]:
+        return {
+            "ops": self.ops,
+            "blocks": self.blocks,
+            "bytes": self.bytes,
+            "wall_seconds": self.wall_seconds,
+            "device_seconds": self.device_seconds,
+            "wall_ms": self.wall_seconds * 1000.0,
+            "device_ms": self.device_seconds * 1000.0,
+        }
+
+
+class _InFlightTransfer(NamedTuple):
+    bucket_name: str
+    ops: int
+    blocks: int
+    payload_bytes: int
+    submitted_at: float
+    start_event: object
+    end_event: object
+
+
 class _BackupStats:
     """Cumulative L3 backup diagnostics, mutated under the executor's lock.
 
@@ -258,6 +290,18 @@ def allocate_blob_arena(rows: int, nbytes: int) -> torch.Tensor:
 
 class HostCacheExecutor:
     """Execute group-aware D2H/H2D operations against the two compact Host tiers."""
+
+    _transfer_buckets: dict[str, _TransferBucket] | None = None
+    _inflight_transfers: dict[int, _InFlightTransfer] | None = None
+    _timing_enabled: bool = False
+    _host_lcm_block_bytes: int = 0
+    _host_l2_lcm_blocks: int = 0
+    _host_l2_bytes: int = 0
+    _host_l2_pinned_bytes: int = 0
+    _snapshot_lcm_blocks: int = 0
+    _snapshot_bytes: int = 0
+    _snapshot_pinned_bytes: int = 0
+    _io_backend_name: str = ""
 
     def __init__(
         self,
@@ -544,6 +588,24 @@ class HostCacheExecutor:
         self._l3_prefetch_lane: ThreadPoolExecutor | None = None
         self._prefetch_jobs: dict[int, _PrefetchJob] = {}
         self._prefetch_acks: list[tuple[int, int]] = []
+        self._io_backend_name = io_backend
+        self._host_lcm_block_bytes = host_lcm_block_bytes
+        self._host_l2_lcm_blocks = host_lcm_blocks
+        self._host_l2_bytes = l2_bytes
+        self._host_l2_pinned_bytes = pinned_host_bytes(l2_bytes)
+        self._snapshot_lcm_blocks = snapshot_lcm_blocks
+        self._snapshot_bytes = snapshot_bytes
+        self._snapshot_pinned_bytes = pool_pinned_bytes
+        self._transfer_buckets = {
+            "write_back": _TransferBucket(),
+            "load_back": _TransferBucket(),
+            "snapshot_store": _TransferBucket(),
+            "snapshot_restore": _TransferBucket(),
+        }
+        self._inflight_transfers = {}
+        self._timing_enabled = isinstance(device_module.Event, type) and isinstance(
+            self.write_stream, device_module.Stream
+        )
 
     def attach_l3_storage(
         self,
@@ -1246,6 +1308,9 @@ class HostCacheExecutor:
                 f"{len(transfers):d}",
             )
         self.write_stream.wait_stream(prerequisite_stream)
+        start_ev, end_ev = self._new_timing_pair()
+        if start_ev is not None:
+            start_ev.record(self.write_stream)
         if transfers:
             self._snapshot_write_lane.start_d2h(
                 transfers,
@@ -1267,16 +1332,26 @@ class HostCacheExecutor:
                 self.write_stream,
                 request_id=str(op.request_id),
             )
+        if end_ev is not None:
+            end_ev.record(self.write_stream)
         finish = device_module.Event()
         finish.record(self.write_stream)
-        self._completions.push(
-            finish,
-            _Ack(
-                kind=_AckKind.SNAPSHOT,
-                op_ids=[int(op.op_id) for op in ops],
-                backup_pages=[],
-            ),
+        ack = _Ack(
+            kind=_AckKind.SNAPSHOT,
+            op_ids=[int(op.op_id) for op in ops],
+            backup_pages=[],
         )
+        self._register_inflight_transfer(
+            ack,
+            bucket_name="snapshot_store",
+            ops=len(ops),
+            blocks=len(transfers),
+            payload_bytes=self._rows_payload_bytes(transfers, self.snapshot_storage)
+            + len(ops) * self.blob_bytes,
+            start_event=start_ev,
+            end_event=end_ev,
+        )
+        self._completions.push(finish, ack)
         return finish
 
     def _start_restore(
@@ -1308,6 +1383,9 @@ class HostCacheExecutor:
             )
         # Behind the plan's zeroing and store fence on the stream the caller named.
         self.load_stream.wait_stream(prerequisite_stream)
+        start_ev, end_ev = self._new_timing_pair()
+        if start_ev is not None:
+            start_ev.record(self.load_stream)
         if l2_rows:
             self._restore_l2_lane.start_h2d(
                 l2_rows,
@@ -1335,16 +1413,27 @@ class HostCacheExecutor:
                 self.load_stream,
                 request_id=str(op.request_id),
             )
+        if end_ev is not None:
+            end_ev.record(self.load_stream)
         finish = device_module.Event()
         finish.record(self.load_stream)
-        self._completions.push(
-            finish,
-            _Ack(
-                kind=_AckKind.RESTORE,
-                op_ids=[int(op.op_id) for op in ops],
-                backup_pages=[],
-            ),
+        ack = _Ack(
+            kind=_AckKind.RESTORE,
+            op_ids=[int(op.op_id) for op in ops],
+            backup_pages=[],
         )
+        self._register_inflight_transfer(
+            ack,
+            bucket_name="snapshot_restore",
+            ops=len(ops),
+            blocks=len(l2_rows) + len(pool_rows),
+            payload_bytes=self._rows_payload_bytes(l2_rows, self.host_storage)
+            + self._rows_payload_bytes(pool_rows, self.snapshot_storage)
+            + len(ops) * self.blob_bytes,
+            start_event=start_ev,
+            end_event=end_ev,
+        )
+        self._completions.push(finish, ack)
 
     @staticmethod
     def _storage_pages(
@@ -1431,23 +1520,39 @@ class HostCacheExecutor:
                 f"[L2] writeback started: operations={len(op_ids):d} blocks="
                 f"{len(transfers):d} pinned={lane is self._pinned_write_lane!s}",
             )
+        start_ev, end_ev = self._new_timing_pair()
+        lane_prereq = prerequisite_stream
+        if start_ev is not None:
+            if prerequisite_stream is not None:
+                self.write_stream.wait_stream(prerequisite_stream)
+            start_ev.record(self.write_stream)
+            lane_prereq = None
         finish = lane.start_d2h(
             transfers,
             device_buffers=self.layout.buffers,
             host_buffer=self.host_storage.host_buffer,
             geometry=self._transfer_geometry,
             stream=self.write_stream,
-            prerequisite_stream=prerequisite_stream,
+            prerequisite_stream=lane_prereq,
             backend=self.transfer_backend,
         )
-        self._completions.push(
-            finish,
-            _Ack(
-                kind=_AckKind.WRITE_BACK,
-                op_ids=op_ids,
-                backup_pages=backup_pages,
-            ),
+        if end_ev is not None:
+            end_ev.record(self.write_stream)
+        ack = _Ack(
+            kind=_AckKind.WRITE_BACK,
+            op_ids=op_ids,
+            backup_pages=backup_pages,
         )
+        self._register_inflight_transfer(
+            ack,
+            bucket_name="write_back",
+            ops=len(op_ids),
+            blocks=len(transfers),
+            payload_bytes=self._rows_payload_bytes(transfers, self.host_storage),
+            start_event=start_ev,
+            end_event=end_ev,
+        )
+        self._completions.push(finish, ack)
         return finish
 
     def _start_loading(
@@ -1506,6 +1611,9 @@ class HostCacheExecutor:
             if load_index is None:
                 raise RuntimeError("cache transfer layout has no layer consumers")
 
+            start_ev, end_ev = self._new_timing_pair()
+            if start_ev is not None:
+                start_ev.record(self.load_stream)
             device = self.layout.buffers[0].device
             workspace = self._load_workspaces[load_index]
             num_blocks, _ = workspace.load_block_transfers(
@@ -1585,10 +1693,19 @@ class HostCacheExecutor:
                         flat_layer_index += 1
             if finish is None:
                 raise RuntimeError("cache transfer layout has no layer consumers")
-            self._completions.push(
-                finish,
-                _Ack(kind=_AckKind.LOAD_BACK, op_ids=op_ids, backup_pages=[]),
+            if end_ev is not None:
+                end_ev.record(self.load_stream)
+            ack = _Ack(kind=_AckKind.LOAD_BACK, op_ids=op_ids, backup_pages=[])
+            self._register_inflight_transfer(
+                ack,
+                bucket_name="load_back",
+                ops=len(op_ids),
+                blocks=len(transfers),
+                payload_bytes=self._rows_payload_bytes(transfers, self.host_storage),
+                start_event=start_ev,
+                end_event=end_ev,
             )
+            self._completions.push(finish, ack)
             return load_index
         except BaseException as original_error:
             self._retire_failed_load(active_trackers, flags, original_error)
@@ -1637,6 +1754,7 @@ class HostCacheExecutor:
             )
             self._prefetch_acks.clear()
         for ack in self._completions.pop_ready():
+            self._retire_inflight_transfer(ack)
             if ack.kind is _AckKind.WRITE_BACK:
                 # An L2 write with L3 pages is acknowledged after its backup.
                 self._complete_or_queue_write(ack, results)
@@ -1854,6 +1972,112 @@ class HostCacheExecutor:
         event.op_id = op_id
         return event
 
+    def _new_timing_pair(self) -> tuple[object, object]:
+        if not self._timing_enabled:
+            return None, None
+        try:
+            return (
+                device_module.Event(enable_timing=True),
+                device_module.Event(enable_timing=True),
+            )
+        except TypeError:
+            return None, None
+
+    @staticmethod
+    def _rows_payload_bytes(
+        transfers: Sequence[tuple[int, int, int]],
+        storage: HostCacheStorage | None,
+    ) -> int:
+        if not transfers or storage is None:
+            return 0
+        if not isinstance(storage, HostCacheStorage):
+            return 0
+        block_bytes = storage.host_cache_block_bytes
+        if not isinstance(block_bytes, tuple):
+            return 0
+        return sum(int(block_bytes[int(group_id)]) for group_id, _, _ in transfers)
+
+    def _register_inflight_transfer(
+        self,
+        ack: _Ack,
+        *,
+        bucket_name: str,
+        ops: int,
+        blocks: int,
+        payload_bytes: int,
+        start_event: object,
+        end_event: object,
+    ) -> None:
+        if self._inflight_transfers is None:
+            return
+        with self._ack_lock:
+            self._inflight_transfers[id(ack.op_ids)] = _InFlightTransfer(
+                bucket_name=bucket_name,
+                ops=ops,
+                blocks=blocks,
+                payload_bytes=payload_bytes,
+                submitted_at=time.monotonic(),
+                start_event=start_event,
+                end_event=end_event,
+            )
+
+    def _retire_inflight_transfer(self, ack: _Ack) -> None:
+        if self._inflight_transfers is None or self._transfer_buckets is None:
+            return
+        with self._ack_lock:
+            rec = self._inflight_transfers.pop(id(ack.op_ids), None)
+        if rec is None:
+            return
+        wall_s = max(time.monotonic() - rec.submitted_at, 0.0)
+        dev_s = 0.0
+        if rec.start_event is not None and rec.end_event is not None:
+            try:
+                if not rec.end_event.query():
+                    rec.end_event.synchronize()
+                dev_s = max(
+                    float(rec.start_event.elapsed_time(rec.end_event)) / 1000.0, 0.0
+                )
+            except Exception:  # noqa: BLE001
+                dev_s = 0.0
+        with self._ack_lock:
+            bucket = self._transfer_buckets[rec.bucket_name]
+            bucket.ops += rec.ops
+            bucket.blocks += rec.blocks
+            bucket.bytes += rec.payload_bytes
+            bucket.wall_seconds += wall_s
+            bucket.device_seconds += dev_s
+
+    def stats(self) -> dict[str, object]:
+        """Snapshot of Host cache capacity and cumulative DMA transfer counters."""
+        with self._ack_lock:
+            transfers = (
+                {k: v.to_dict() for k, v in self._transfer_buckets.items()}
+                if self._transfer_buckets is not None
+                else {}
+            )
+            inflight = (
+                len(self._inflight_transfers)
+                if self._inflight_transfers is not None
+                else 0
+            )
+        return {
+            "l2_enabled": self.host_storage is not None,
+            "snapshot_enabled": self.snapshot_storage is not None,
+            "io_backend": self._io_backend_name,
+            "transfer_backend": self.transfer_backend,
+            "host_lcm_block_bytes": self._host_lcm_block_bytes,
+            "host_l2_lcm_blocks": self._host_l2_lcm_blocks,
+            "host_l2_bytes": self._host_l2_bytes,
+            "host_l2_pinned_bytes": self._host_l2_pinned_bytes,
+            "snapshot_lcm_blocks": self._snapshot_lcm_blocks,
+            "snapshot_bytes": self._snapshot_bytes,
+            "snapshot_pinned_bytes": self._snapshot_pinned_bytes,
+            "slot_state_blob_bytes": self.blob_bytes,
+            "max_retracted_requests": self.max_retracted_requests,
+            "in_flight_transfers": inflight,
+            "transfers": transfers,
+        }
+
     def shutdown(self) -> None:
         # The fences and start events live on streams the callers named per
         # submission; the whole device covers them and the transfer streams.
@@ -1883,5 +2107,7 @@ class HostCacheExecutor:
         with self._ack_lock:
             self._prefetch_jobs.clear()
             self._prefetch_acks.clear()
+            if self._inflight_transfers is not None:
+                self._inflight_transfers.clear()
         if self.l3_store is not None:
             self.l3_store.close()

@@ -433,6 +433,7 @@ class SchedulerControlClient:
         return result.is_sleeping
 
     async def get_internal_state(self: AsyncLLM) -> list[dict[Any, Any]]:
+        self.auto_create_handle_loop()
         req = GetInternalStateReq()
         responses: list[GetInternalStateReqOutput] = (
             await self.get_internal_state_communicator(req)

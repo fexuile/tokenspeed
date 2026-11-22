@@ -502,14 +502,63 @@ NB_MODULE(tokenspeed_scheduler_ext, m) {
              "Count RemotePrefilling requests; these are also included in prefilling_size().")
         .def("pd_transfer_size", &tokenspeed::Scheduler::PdTransferSize,
              "Count requests with PD-pinned pages; this resource count overlaps lifecycle states.")
+        .def("total_lcm_blocks", &tokenspeed::Scheduler::TotalLcmBlocks)
         .def("available_lcm_blocks", &tokenspeed::Scheduler::AvailableLcmBlocks)
         .def("empty_lcm_blocks", &tokenspeed::Scheduler::EmptyLcmBlocks)
         .def("active_lcm_blocks", &tokenspeed::Scheduler::ActiveLcmBlocks)
+        .def("device_cached_blocks", &tokenspeed::Scheduler::DeviceCachedBlocks)
+        .def("host_total_lcm_blocks", &tokenspeed::Scheduler::HostTotalLcmBlocks)
+        .def("host_pool_cached_blocks", &tokenspeed::Scheduler::HostPoolCachedBlocks)
+        .def("host_pool_free_blocks", &tokenspeed::Scheduler::HostPoolFreeBlocks)
+        .def("snapshot_total_lcm_blocks", &tokenspeed::Scheduler::SnapshotTotalLcmBlocks)
         .def("snapshot_pool_free_blocks", &tokenspeed::Scheduler::SnapshotPoolFreeBlocks,
              "Empty parents of the request-private snapshot pool (a leak check: every block belongs to some "
              "suspended request's image).")
         .def("host_pool_pinned_blocks", &tokenspeed::Scheduler::HostPoolPinnedBlocks,
              "Host L2 entries pinned by a request -- a suspended request's image, or an in-flight transfer.")
+        .def("cache_stats",
+             [](const tokenspeed::Scheduler& s) {
+                 nb::dict d;
+                 const std::int32_t dev_total = s.TotalLcmBlocks();
+                 const std::int32_t dev_empty = s.EmptyLcmBlocks();
+                 const std::int32_t dev_active = s.ActiveLcmBlocks();
+                 const std::int32_t host_total = s.HostTotalLcmBlocks();
+                 const std::int32_t host_free = s.HostPoolFreeBlocks();
+                 const std::int32_t snap_total = s.SnapshotTotalLcmBlocks();
+                 const std::int32_t snap_free = s.SnapshotPoolFreeBlocks();
+                 d["device_total_lcm_blocks"] = dev_total;
+                 d["device_empty_lcm_blocks"] = dev_empty;
+                 d["device_active_lcm_blocks"] = dev_active;
+                 d["device_available_lcm_blocks"] = s.AvailableLcmBlocks();
+                 d["device_cached_only_lcm_blocks"] = std::max(0, dev_total - dev_empty - dev_active);
+                 d["device_cached_blocks"] = s.DeviceCachedBlocks();
+                 d["host_total_lcm_blocks"] = host_total;
+                 d["host_free_lcm_blocks"] = host_free;
+                 d["host_used_lcm_blocks"] = std::max(0, host_total - host_free);
+                 d["host_cached_blocks"] = s.HostPoolCachedBlocks();
+                 d["host_pinned_blocks"] = s.HostPoolPinnedBlocks();
+                 d["snapshot_total_lcm_blocks"] = snap_total;
+                 d["snapshot_free_lcm_blocks"] = snap_free;
+                 d["snapshot_used_lcm_blocks"] = std::max(0, snap_total - snap_free);
+                 d["retracted_requests"] = s.RetractedSize();
+                 d["tail_entries"] = s.TailEntries();
+                 d["tail_cap_evictions"] = s.TailCapEvictions();
+                 d["device_evictions"] = s.DeviceEvictions();
+                 d["host_evictions"] = s.HostEvictions();
+                 d["prefix_admissions"] = s.PrefixAdmissions();
+                 d["device_prefix_hits"] = s.DevicePrefixHits();
+                 d["host_prefix_hits"] = s.HostPrefixHits();
+                 d["prefix_misses"] = s.PrefixMisses();
+                 d["device_hit_tokens"] = s.DeviceHitTokens();
+                 d["host_hit_tokens"] = s.HostHitTokens();
+                 d["prefill_computed_tokens"] = s.PrefillComputedTokens();
+                 d["state_junction_recompute_tokens"] = s.StateJunctionRecomputeTokens();
+                 d["retraction_count"] = s.RetractionCount();
+                 d["restore_count"] = s.RestoreCount();
+                 d["abort_count"] = s.AbortCount();
+                 d["transfers_in_flight"] = s.HasTransfersInFlight();
+                 return d;
+             })
         .def("tail_entries", &tokenspeed::Scheduler::TailEntries,
              "Published partial-page boundaries (hash@T) the prefix probe can resume at.")
         .def("tail_cap_evictions", &tokenspeed::Scheduler::TailCapEvictions,
